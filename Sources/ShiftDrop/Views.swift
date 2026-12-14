@@ -60,6 +60,7 @@ struct QueueRow: View {
                 else if item.state == .complete {
                     Image(systemName: "checkmark.circle.fill").foregroundColor(Color(red: 0.27, green: 0.48, blue: 0.22))
                     Button { model.reveal(item) } label: { Image(systemName: "folder") }.buttonStyle(.plain).help("Show converted files in Finder")
+                        .accessibilityLabel("Show copies of \(item.input.lastPathComponent) in Finder")
                 } else {
                     Picker("Output format", selection: Binding(get: { item.format }, set: { model.setFormat(item.id, $0) })) {
                         ForEach(item.formats) { format in Text(format.title).tag(format) }
@@ -70,10 +71,13 @@ struct QueueRow: View {
                     Button("Open file tools…") { model.showTools([item.input]) }
                     Menu("File actions") { ForEach(FileAction.allCases) { action in Button(action.title) { model.actions.perform(action, urls: item.result?.outputURLs ?? [item.input]) } } }
                     Button("Copy paths") { model.copyPaths(item) }
-                    if item.state == .failed || item.state == .cancelled { Button("Retry") { model.retry(item.id) } }
+                    if (item.state == .failed || item.state == .cancelled) && model.canRetry(item.id) {
+                        Button("Retry only this file") { model.retry(item.id) }.disabled(model.running)
+                    }
                     Divider()
                     Button("Remove from queue") { model.remove(item.id) }.disabled(item.state == .running)
-                } label: { Image(systemName: "ellipsis").frame(width: 18, height: 22) }.menuStyle(.borderlessButton).frame(width: 22)
+                } label: { Image(systemName: "ellipsis").frame(width: 18, height: 22) }.menuStyle(.borderlessButton).frame(width: 28, height: 28)
+                    .accessibilityLabel("Actions for \(item.input.lastPathComponent)")
             }
             if item.state == .ready, let note = FormatCatalog.note(for: item.input, to: item.format) { Text(note).font(.system(size: 10)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true) }
             if let message = item.message { Text(message).font(.system(size: 10)).foregroundColor(item.state == .failed ? .ink : .muted).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }

@@ -99,7 +99,11 @@ public enum MediaTools {
             if s.blur {
                 guard s.width >= 4, s.height >= 4 else { throw ConversionError.invalidOptions("A blur rectangle must be at least 4 × 4 pixels.") }
                 let radius = max(1, min(20, min(s.width, s.height) / 4))
-                let filter = "[0:\(info.videoIndex)]split[base][region];[region]crop=\(s.width):\(s.height):\(s.x):\(s.y),boxblur=\(radius):1[blur];[base][blur]overlay=\(s.x):\(s.y)\(enable)[redacted]"
+                // Subsampled chroma can halve the usable blur radius and round an
+                // odd selection down. Edit on one pixel grid, then encode as 4:2:0.
+                let filter = "[0:\(info.videoIndex)]format=yuv444p,split[base][region];"
+                    + "[region]crop=\(s.width):\(s.height):\(s.x):\(s.y),boxblur=\(radius):1[blur];"
+                    + "[base][blur]overlay=\(s.x):\(s.y):format=yuv444\(enable)[redacted]"
                 args += ["-filter_complex", filter, "-map", "[redacted]"]
                 if info.hasAudio { args += ["-map", "0:a:0"] }
                 args += videoEncoding(info: info, quality: s.quality, map: false)

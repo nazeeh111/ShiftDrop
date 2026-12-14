@@ -7,12 +7,29 @@ import Combine
 struct ShiftDropApp {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        if args.first == "--help" {
-            print("ShiftDrop 0.2.1 (source preview)\nA background Finder file utility.\nConvert: ShiftDrop --convert INPUT --to FORMAT --output DIRECTORY\nDurable batch: ShiftDrop --batch-new SESSION DEST FORMAT INPUT... | --batch-resume SESSION DEST | --batch-status SESSION")
+        if args.first == "--help" || args.first == "-h" {
+            print("""
+            ShiftDrop · Finder conversions (current source)
+              --convert INPUT --to FORMAT --output DIRECTORY
+              --batch-new SESSION DEST FORMAT INPUT...
+              --batch-status SESSION
+              --batch-resume SESSION DEST [--job ID]
+
+            Run --batch-status for job IDs and next actions. It does not change the session.
+            Use --job to resume just one item. Without it, resume checks the whole batch.
+            Batch exits 0 for finished, 1 for attention, 2 for invalid input or unavailable session.
+            """)
             return
         }
         if args.first == "--convert" { runCLI(args); return }
-        if args.first == "--batch-new" || args.first == "--batch-resume" || args.first == "--batch-status" { runBatchCLI(args); return }
+        if let command = args.first, command.hasPrefix("--batch-") {
+            runBatchCLI(args)
+            return
+        }
+        if args.first?.hasPrefix("--") == true {
+            fputs("Unknown option. Try ShiftDrop --help.\n", stderr)
+            exit(64)
+        }
         let application = NSApplication.shared
         let delegate = AppDelegate()
         application.delegate = delegate
@@ -23,41 +40,50 @@ struct ShiftDropApp {
     static func runBatchCLI(_ args: [String]) {
         Task { @MainActor in
             do {
-                if args.first == "--batch-status" {
+                guard args.count >= 2 else { throw ConversionError.invalidInput("See --help for batch commands.") }
+                // A missing destination must not turn --job into a directory,
+                // which would leave the whole queue selected.
+                let locations = args[0] == "--batch-status" ? 1 : 2
+                guard args.count > locations,
+                      args[1...locations].allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }) else {
+                    throw ConversionError.invalidInput("Supply SESSION and DEST before --job ID. Use ./ for paths beginning with a dash.")
+                }
+                let directory = URL(fileURLWithPath: args[1], isDirectory: true)
+                if args[0] == "--batch-status" {
                     guard args.count == 2 else { throw ConversionError.invalidInput("Usage: --batch-status SESSION") }
-                    let directory=URL(fileURLWithPath:args[1],isDirectory:true)
-                    guard FileManager.default.fileExists(atPath:directory.appendingPathComponent("manifest.json").path) else { throw ConversionError.invalidInput("An existing batch manifest is required.") }
-                    let owner=try QueueSession(directory:directory)
-                    var failures=0;var records:[[String:Any]]=[]
-                    for job in owner.jobs {
-                        var status=job.state.rawValue
-                        if job.state == .complete {
-                            if job.recoverable { do { _ = try owner.verifiedResult(job.id); status="complete_verified" } catch { status="output_changed";failures += 1 } }
-                            else { status="one_shot_unverified" }
-                        }
-                        records.append(["id":job.id.uuidString,"state":status,"recoverable":job.recoverable,"input_sha256":job.inputSHA256,"source_status":owner.sourceStatus(job.id),"message":job.message ?? ""])
+                    let report = try QueueSession.inspect(directory: directory)
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    print(String(decoding: try encoder.encode(report), as: UTF8.self))
+                    exit(report.needsAttention ? 1 : 0)
+                }
+                let owner: QueueSession
+                var selected: UUID?
+                switch args[0] {
+                case "--batch-new":
+                    guard args.count >= 5, let format = ConversionFormat(rawValue: args[3]) else {
+                        throw ConversionError.invalidInput("A format and at least one input are required.")
                     }
-                    let data=try JSONSerialization.data(withJSONObject:["jobs":records],options:[.prettyPrinted,.sortedKeys]);print(String(decoding:data,as:UTF8.self));exit(failures == 0 ? 0 : 1)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                    owner = try QueueSession(directory: directory)
+                    try owner.enqueue(inputs: args.dropFirst(4).map { URL(fileURLWithPath: $0) }, format: format)
+                case "--batch-resume":
+                    if args.count == 5, args[3] == "--job", let id = UUID(uuidString: args[4]) {
+                        selected = id
+                    } else if args.count != 3 {
+                        throw ConversionError.invalidInput("Usage: --batch-resume SESSION DEST [--job ID]")
+                    }
+                    owner = try QueueSession(resuming: directory, job: selected)
+                default:
+                    throw ConversionError.invalidInput("Unknown batch command. Try --help.")
                 }
-                guard args.count >= 3 else { throw ConversionError.invalidInput("Usage: --batch-new SESSION DEST FORMAT INPUT... or --batch-resume SESSION DEST") }
-                let sessionDirectory=URL(fileURLWithPath: args[1], isDirectory: true)
+                guard !owner.jobs.isEmpty else {
+                    throw ConversionError.invalidInput("Empty batch. Check the inputs and use --batch-new with a fresh session directory.")
+                }
                 let destination = URL(fileURLWithPath: args[2], isDirectory: true)
-                let format: ConversionFormat?
-                if args[0] == "--batch-new" {
-                    guard args.count >= 5, let parsed=ConversionFormat(rawValue: args[3]) else { throw ConversionError.invalidInput("A format and at least one input are required.") }
-                    format=parsed
-                    try FileManager.default.createDirectory(at:sessionDirectory,withIntermediateDirectories:false)
-                } else {
-                    guard args.count == 3, FileManager.default.fileExists(atPath:sessionDirectory.appendingPathComponent("manifest.json").path) else { throw ConversionError.invalidInput("An existing batch manifest is required.") }
-                    format=nil
-                }
-                let owner = try QueueSession(directory: sessionDirectory)
-                if let format {
-                    for path in args.dropFirst(4) { _ = try owner.enqueue(input: URL(fileURLWithPath: path), format: format) }
-                }
                 var failures = 0
-                for id in owner.jobs.map(\.id) {
-                    guard let job=owner.jobs.first(where: { $0.id == id }) else { continue }
+                for job in owner.jobs where selected == nil || selected == job.id {
+                    let id = job.id
                     do {
                         if job.state == .complete {
                             if job.recoverable {

@@ -81,6 +81,34 @@ final class MediaToolsTests: XCTestCase {
         try clean()
     }
 
+    func testMinimumBlurPreservesOddPlacementAndTimeRange() async throws {
+        let input = root.appendingPathComponent("checker.mp4")
+        // A one-pixel grid has black samples at even x + y. The selected
+        // four-pixel square must include column and row 20, excluding 16.
+        try await ProcessRunner.run(executable: ffmpeg, arguments: [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+            "nullsrc=s=96x64:d=1:r=20,geq=lum='if(mod(X+Y,2),235,16)':cb=128:cr=128",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", input.path
+        ])
+        let original = try Data(contentsOf: input)
+        var s = ToolSettings()
+        s.x = 17; s.y = 17; s.width = 4; s.height = 4; s.blur = true
+        s.limitTimeRange = true; s.start = 0.25; s.end = 0.75
+        let video = try await run(.redactVideo, [input], s).outputURLs[0]
+        let mid = try await frame(video, at: 0.5)
+        for (x, y) in [(18, 18), (20, 18), (18, 20)] {
+            XCTAssertTrue((70...200).contains(try pixel(mid, x: x, y: y)[0]))
+        }
+        XCTAssertLessThan(try pixel(mid, x: 16, y: 18)[0], 40)
+        XCTAssertLessThan(try pixel(mid, x: 18, y: 16)[0], 40)
+        for time in [0.1, 0.9] {
+            let outside = try await frame(video, at: time)
+            XCTAssertLessThan(try pixel(outside, x: 18, y: 18)[0], 40)
+        }
+        XCTAssertEqual(try Data(contentsOf: input), original)
+        try clean()
+    }
+
     func testAudioTrimIndependentGainsBleepNormalizationAndVisualizers() async throws {
         let input = try await audio()
         var s = ToolSettings(); s.start = 0.25; s.end = 1.25
