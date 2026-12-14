@@ -121,4 +121,30 @@ ShiftDrop --batch-status /path/to/new-session
 ShiftDrop --batch-resume /path/to/new-session /path/to/output
 ```
 
-A session path for `--batch-new` must not already exist. Resume is explicit. A changed or unavailable recoverable output is reported by job ID and left untouched, while other jobs can finish. The command exits nonzero if any job needs attention. Interrupted one-shot jobs are never repeated. A failed planning step may leave already-added jobs in the new session for inspection. No durable handoff to another machine or automatic restoration of sandbox authority is claimed.
+A session path for `--batch-new` must not already exist. Resume is explicit. A changed or unavailable recoverable output is reported by job ID and left untouched, while other jobs can finish. The command exits nonzero if any job needs attention. Interrupted one-shot jobs are never repeated. In the earlier 0.2.1 preview, a failed planning step may leave already-added jobs in the new session. Current source captures the whole selection before publishing its job list. The private session directory can remain empty of jobs if planning fails. A Finder drop continues to list any skipped inputs. No durable handoff to another machine or automatic restoration of sandbox authority is claimed.
+
+
+### Retry a single file
+
+Use the current source build for this flow. The older downloads retain their existing behavior. Close any other owner of the batch first. You can inspect a stopped session without changing its manifest, creating a lock or running conversions.
+
+```sh
+ShiftDrop --batch-status /path/to/session
+ShiftDrop --batch-resume /path/to/session /path/to/output --job ID
+ShiftDrop --batch-status /path/to/session
+```
+
+Replace `ID` with the full UUID from one status row. Use the same destination if the job already has a prepared output. Without `--job`, resume works through the entire batch. A successful selected retry returns 0 for that job even if a different item still needs attention. Check the batch again to see what remains.
+
+| Status or next action | What to do |
+| --- | --- |
+| `complete_verified` | The retained stage and the copy still share a file identity, byte count and digest. A later edit to the source is reported separately. |
+| `one_shot_unverified` | Inspect the output yourself. The saved path alone does not establish its contents. |
+| `resume` or `review_then_retry` | Check the job message and destination. Resolve access and input problems before retrying the selected item. |
+| `restore_source_or_create_new` | Restore the exact source or plan a new conversion for the changed file. |
+| `reconcile_receipt` | Resume explicitly against the original destination. A previously linked result must match the retained stage. |
+| `review_output` or `inspect_then_create_new` | Review the existing files. These items cannot be retried as ordinary conversions. A new conversion chooses an unused name. |
+
+Batch commands return 0 for finished work, 1 for work still requiring attention and 2 for an invalid request or unavailable session. Empty sessions return 1 on status and cannot be resumed. Status represents a saved running item as interrupted in memory. It leaves the file unchanged. Existing schema 1 batches need no migration. Inspection reads files locally, and error messages may include local paths. Keep the report private.
+
+The [packaged-app test](../scripts/test-batch-resume.sh) uses two real subtitle conversions and a destination that is a regular file. Both jobs fail. Retrying the second by ID into a directory publishes only `second.vtt`. Batch status returns 1 until the first conversion finishes. A final full resume leaves exactly one copy of each. The same test replaces one completed output, checks that verification refuses it, and preserves the other file.

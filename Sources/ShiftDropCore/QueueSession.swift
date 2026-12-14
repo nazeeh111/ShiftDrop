@@ -29,6 +29,10 @@ private struct QueuePersistenceError: LocalizedError {
         public var outputSHA256: String?
         public var outputBytes: Int?
         public var cleanupWarning: String?
+
+        public var canRetry: Bool {
+            recoverable && [.failed, .prepared, .interrupted].contains(state)
+        }
     }
     private struct Document: Codable { var schema: Int; var jobs: [Job] }
     public private(set) var jobs: [Job]
@@ -41,15 +45,31 @@ private struct QueuePersistenceError: LocalizedError {
     var beforeOwnedCleanup: ((URL) throws -> Void)?
     var afterStageConversion: (() throws -> Void)?
 
-    public init(directory: URL) throws {
-        self.directory = directory.standardizedFileURL
-        try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
-        let lock = self.directory.appendingPathComponent("owner.lock").path
-        let fd = Darwin.open(lock, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
+    public convenience init(directory: URL) throws {
+        try self.init(directory, mode: .editing)
+    }
+
+    public convenience init(resuming directory: URL, job: UUID?) throws {
+        try self.init(directory, mode: .resuming(job))
+    }
+
+    private enum Mode: Equatable {
+        case editing, inspecting, resuming(UUID?)
+    }
+
+    private init(_ root: URL, mode: Mode) throws {
+        self.directory = root.standardizedFileURL
+        if mode == .editing {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let lock = directory.appendingPathComponent("owner.lock").path
+        let flags = mode == .editing ? O_CREAT | O_RDWR : O_RDONLY
+        let fd = Darwin.open(lock, flags | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         var lockInfo=stat()
         guard fstat(fd,&lockInfo)==0, (lockInfo.st_mode & S_IFMT)==S_IFREG else { Darwin.close(fd); throw ConversionError.invalidInput("Batch lock must be a regular file.") }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { Darwin.close(fd); throw ConversionError.invalidInput("This batch is already open in another process.") }
+        let ownership = mode == .inspecting ? LOCK_SH : LOCK_EX
+        guard flock(fd, ownership | LOCK_NB) == 0 else { Darwin.close(fd); throw ConversionError.invalidInput("This batch is already open in another process.") }
         lockFD = fd
         var initialized = false
         defer { if !initialized { flock(fd, LOCK_UN); Darwin.close(fd) } }
@@ -66,14 +86,25 @@ private struct QueuePersistenceError: LocalizedError {
                     throw ConversionError.invalidInput("Invalid saved job paths.")
                 }
             }
+            var selected: UUID?
+            if case .resuming(let id?) = mode {
+                guard jobs.contains(where: { $0.id == id }) else {
+                    throw ConversionError.invalidInput("Unknown job. Use --batch-status to find its ID.")
+                }
+                selected = id
+            }
             var changed = false
             for i in jobs.indices where jobs[i].state == .running || (jobs[i].state == .ready && !jobs[i].recoverable) {
+                if let selected, jobs[i].id != selected { continue }
                 jobs[i].state = .interrupted
                 jobs[i].message = jobs[i].recoverable ? "Interrupted. Review and retry explicitly." : "One-shot job cannot be resumed. Inspect its destination and create a new job."
                 changed = true
             }
-            if changed { try save() }
+            if changed && mode != .inspecting { try save() }
         } else {
+            guard mode == .editing else {
+                throw ConversionError.invalidInput("An existing batch manifest is required.")
+            }
             jobs = []
             try save()
         }
@@ -154,7 +185,39 @@ private struct QueuePersistenceError: LocalizedError {
         return true
     }
     @discardableResult public func enqueue(input: URL, format: ConversionFormat, id: UUID = UUID()) throws -> Job {
-        guard jobs.count < 100, input.isFileURL, !jobs.contains(where: { $0.id == id }) else { throw ConversionError.invalidInput("Batch limit or duplicate job.") }
+        try admit([(input, id)], format: format)[0]
+    }
+
+    /// Capture the whole requested selection before making any of it runnable.
+    @discardableResult public func enqueue(inputs: [URL], format: ConversionFormat) throws -> [Job] {
+        try admit(inputs.map { ($0, UUID()) }, format: format)
+    }
+
+    private func admit(_ inputs: [(URL, UUID)], format: ConversionFormat) throws -> [Job] {
+        guard !inputs.isEmpty, inputs.count <= 100 - jobs.count else {
+            throw ConversionError.invalidInput("Select at least one file. A batch can hold at most 100 jobs.")
+        }
+        var ids = Set(jobs.map(\.id))
+        var additions: [Job] = []
+        do {
+            for (input, id) in inputs {
+                guard input.isFileURL, ids.insert(id).inserted else {
+                    throw ConversionError.invalidInput("Invalid input or duplicate job.")
+                }
+                additions.append(try capture(input, format: format, id: id))
+            }
+            try transaction { jobs.append(contentsOf: additions) }
+            return additions
+        } catch {
+            var failure = error
+            for job in additions where job.recoverable {
+                failure = cleanupError(failure, owned: inputDirectory(job.id))
+            }
+            throw failure
+        }
+    }
+
+    private func capture(_ input: URL, format: ConversionFormat, id: UUID) throws -> Job {
         guard Self.supports(input: input, format: format) else { throw ConversionError.unsupported("This format is not supported by the durable batch.") }
         let access = input.startAccessingSecurityScopedResource(); defer { if access { input.stopAccessingSecurityScopedResource() } }
         var info=stat()
@@ -171,12 +234,6 @@ private struct QueuePersistenceError: LocalizedError {
         }
         let note = recoverable ? nil : "One-shot operation: interrupted work cannot be resumed safely; inspect the destination and retained staging before creating a new job."
         let job = Job(id:id,input:input.standardizedFileURL,format:format,state:.ready,message:note,inputSHA256:recoverable ? Self.sha(data) : "",inputBytes:data.count,recoverable:recoverable)
-        jobs.append(job)
-        do { try save() } catch {
-            jobs.removeLast()
-            if recoverable { throw cleanupError(error,owned:inputDirectory(id)) }
-            throw error
-        }
         return job
     }
     public func changeFormat(_ id: UUID, format: ConversionFormat) throws {
@@ -197,8 +254,9 @@ private struct QueuePersistenceError: LocalizedError {
         try transaction { jobs.remove(at:i) } // Keep snapshots/stages; never remove an uncertain output.
     }
     public func retry(_ id: UUID) throws {
-        guard let i=jobs.firstIndex(where: { $0.id == id && ($0.state == .failed || $0.state == .interrupted || $0.state == .prepared) }) else { throw ConversionError.invalidInput("Job is not retryable.") }
-        guard jobs[i].recoverable else { throw ConversionError.invalidInput("One-shot job cannot be resumed safely. Inspect its destination and create a new job.") }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].canRetry else {
+            throw ConversionError.invalidInput("Job is not retryable. Inspect its destination and create a new job if needed.")
+        }
         try transaction { jobs[i].state = .ready; jobs[i].message = nil }
     }
     private func sameFile(_ a: URL, _ b: URL) -> Bool {
@@ -211,6 +269,61 @@ private struct QueuePersistenceError: LocalizedError {
         guard let bytes=try? Self.readRegular(job.input,maximum:maxBytes) else { return "unavailable" }
         return Self.sha(bytes)==job.inputSHA256 ? "unchanged" : "changed"
     }
+    public struct Inspection: Encodable {
+        public struct Item: Encodable {
+            public let id: UUID
+            public let state: String
+            public let recoverable: Bool
+            public let inputSHA256: String
+            public let sourceStatus: String
+            public let message: String
+            public let format: ConversionFormat
+            public let nextAction: String
+
+            enum CodingKeys: String, CodingKey {
+                case id, state, recoverable, message, format
+                case inputSHA256 = "input_sha256", sourceStatus = "source_status", nextAction = "next_action"
+            }
+        }
+        public let jobs: [Item]
+        public var needsAttention: Bool {
+            jobs.isEmpty || jobs.contains { !["complete_verified", "one_shot_unverified"].contains($0.state) }
+        }
+    }
+
+    /// Interpret a stopped owner in memory only. Never expose a writable handle.
+    public static func inspect(directory: URL) throws -> Inspection {
+        let owner = try QueueSession(directory, mode: .inspecting)
+        return Inspection(jobs: owner.jobs.map { job in
+            let source = owner.sourceStatus(job.id)
+            var state = job.state.rawValue
+            let action: String
+            if job.state == .complete {
+                if !job.recoverable {
+                    state = "one_shot_unverified"
+                    action = "inspect_output"
+                } else if (try? owner.verifiedResult(job.id)) != nil {
+                    state = "complete_verified"
+                    action = "none"
+                } else {
+                    state = "output_changed"
+                    action = "review_output"
+                }
+            } else if !job.recoverable {
+                action = "inspect_then_create_new"
+            } else if job.stagedName != nil {
+                action = "reconcile_receipt"
+            } else if source != "unchanged" {
+                action = "restore_source_or_create_new"
+            } else {
+                action = job.state == .ready ? "resume" : "review_then_retry"
+            }
+            return Inspection.Item(id: job.id, state: state, recoverable: job.recoverable,
+                                   inputSHA256: job.inputSHA256, sourceStatus: source,
+                                   message: job.message ?? "", format: job.format, nextAction: action)
+        })
+    }
+
     public func verifiedResult(_ id: UUID) throws -> ConversionResult {
         guard let job=jobs.first(where: { $0.id == id && $0.state == .complete && $0.recoverable }),
               let stageID=job.stageID, let staged=job.stagedName, let name=job.outputName,

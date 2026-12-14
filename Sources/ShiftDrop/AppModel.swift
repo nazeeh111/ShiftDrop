@@ -74,7 +74,10 @@ final class AppModel: ObservableObject {
                 case .failed: item.state = .failed; item.message = job.message
                 case .complete:
                     do { item.result = try job.recoverable ? owner.verifiedResult(job.id) : owner.oneShotResult(job.id); item.state = .complete; item.message = job.message }
-                    catch { item.state = .failed; item.message = error.localizedDescription }
+                    catch {
+                        item.state = .failed
+                        item.message = "Review the existing output before creating a new job. " + error.localizedDescription
+                    }
                 }
                 return item
             }
@@ -191,6 +194,10 @@ final class AppModel: ObservableObject {
         do { try queue?.remove(id); items.removeAll { $0.id == id } } catch { notice = error.localizedDescription }
     }
     func clearFinished() { for item in items.filter({ $0.state == .complete }) { remove(item.id) } }
+    func canRetry(_ id: UUID) -> Bool {
+        queue?.jobs.first(where: { $0.id == id })?.canRetry == true
+    }
+
     func retry(_ id: UUID) {
         guard let i = items.firstIndex(where: { $0.id == id }), items[i].state == .failed || items[i].state == .cancelled else { return }
         do { try queue?.retry(id); items[i].state = .ready; items[i].message = nil } catch { notice = error.localizedDescription }

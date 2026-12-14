@@ -39,6 +39,8 @@ The 0.2.1 preview saves conversion jobs locally. Reopening restores their state;
 
 Recoverable jobs use regular inputs and a single regular output up to 32 MiB, with queue and destination on the same volume. Larger inputs, directory or multiple outputs, and File Tools use labeled one-shot operations. Their interrupted work is not automatically repeated. The saved queue contains private source paths, captured input bytes and retained stages; it consumes disk space and does not restore security-scoped access automatically.
 
+**In current source** you can check a batch without changing its manifest, then retry one item by ID. A failed new selection leaves no runnable subset. The packaged previews above predate these changes. See the recorded [two-file recovery case](docs/usage.md#retry-a-single-file).
+
 [Recovery rules and headless batch commands](docs/usage.md#resumable-conversion-batches)
 
 ### Inspect a saved-copy case
