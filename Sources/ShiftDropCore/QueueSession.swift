@@ -275,6 +275,7 @@ private struct QueuePersistenceError: LocalizedError {
             public let state: String
             public let recoverable: Bool
             public let inputSHA256: String
+            public let inputName: String
             public let sourceStatus: String
             public let message: String
             public let format: ConversionFormat
@@ -282,7 +283,8 @@ private struct QueuePersistenceError: LocalizedError {
 
             enum CodingKeys: String, CodingKey {
                 case id, state, recoverable, message, format
-                case inputSHA256 = "input_sha256", sourceStatus = "source_status", nextAction = "next_action"
+                case inputSHA256 = "input_sha256", inputName = "input_name"
+                case sourceStatus = "source_status", nextAction = "next_action"
             }
         }
         public let jobs: [Item]
@@ -319,7 +321,7 @@ private struct QueuePersistenceError: LocalizedError {
                 action = job.state == .ready ? "resume" : "review_then_retry"
             }
             return Inspection.Item(id: job.id, state: state, recoverable: job.recoverable,
-                                   inputSHA256: job.inputSHA256, sourceStatus: source,
+                                   inputSHA256: job.inputSHA256, inputName: job.input.lastPathComponent, sourceStatus: source,
                                    message: job.message ?? "", format: job.format, nextAction: action)
         })
     }

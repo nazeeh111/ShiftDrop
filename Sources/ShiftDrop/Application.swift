@@ -41,6 +41,13 @@ struct ShiftDropApp {
         Task { @MainActor in
             do {
                 guard args.count >= 2 else { throw ConversionError.invalidInput("See --help for batch commands.") }
+                // A missing destination must not turn --job into a directory,
+                // which would leave the whole queue selected.
+                let locations = args[0] == "--batch-status" ? 1 : 2
+                guard args.count > locations,
+                      args[1...locations].allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") }) else {
+                    throw ConversionError.invalidInput("Supply SESSION and DEST before --job ID. Use ./ for paths beginning with a dash.")
+                }
                 let directory = URL(fileURLWithPath: args[1], isDirectory: true)
                 if args[0] == "--batch-status" {
                     guard args.count == 2 else { throw ConversionError.invalidInput("Usage: --batch-status SESSION") }

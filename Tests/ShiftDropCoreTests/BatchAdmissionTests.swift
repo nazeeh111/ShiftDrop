@@ -51,8 +51,9 @@ import XCTest
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
         var owner: QueueSession? = try QueueSession(directory: dir)
         XCTAssertThrowsError(try QueueSession.inspect(directory: dir))
-        let a = try source(root, "a")
-        let b = try source(root, "b")
+        let a = try source(root, "α track")
+        let b = try source(root, "β track")
+        try Data(contentsOf: a).write(to: b)
         let added = try owner!.enqueue(inputs: [a,b], format: .vtt)
         owner = nil
         let manifest = dir.appendingPathComponent("manifest.json")
@@ -64,6 +65,8 @@ import XCTest
         try input.write(to: manifest)
         let report = try QueueSession.inspect(directory: dir)
         XCTAssertTrue(report.needsAttention)
+        XCTAssertEqual(report.jobs.map(\.inputName), ["α track.srt", "β track.srt"])
+        XCTAssertEqual(report.jobs[0].inputSHA256, report.jobs[1].inputSHA256)
         XCTAssertEqual(report.jobs.map(\.state), ["interrupted","interrupted"])
         XCTAssertEqual(report.jobs.map(\.nextAction), ["review_then_retry","review_then_retry"])
         XCTAssertThrowsError(try QueueSession(resuming: dir, job: UUID()))
@@ -74,10 +77,10 @@ import XCTest
         XCTAssertTrue(selected.jobs[1].canRetry)
         try selected.retry(added[1].id)
         let result = try await selected.execute(added[1].id, destination: root.appendingPathComponent("out"))
-        XCTAssertEqual(result.outputURLs.map(\.lastPathComponent), ["b.vtt"])
+        XCTAssertEqual(result.outputURLs.map(\.lastPathComponent), ["β track.vtt"])
         XCTAssertEqual(selected.jobs.map(\.state), [.running,.complete])
         XCTAssertFalse(selected.jobs[1].canRetry)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("out/a.vtt").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("out/α track.vtt").path))
     }
 
     func testChangedSourceAndChangedResultHaveDifferentActions() async throws {

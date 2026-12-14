@@ -72,7 +72,7 @@ struct QueueRow: View {
                     Menu("File actions") { ForEach(FileAction.allCases) { action in Button(action.title) { model.actions.perform(action, urls: item.result?.outputURLs ?? [item.input]) } } }
                     Button("Copy paths") { model.copyPaths(item) }
                     if (item.state == .failed || item.state == .cancelled) && model.canRetry(item.id) {
-                        Button("Retry") { model.retry(item.id) }
+                        Button("Retry only this file") { model.retry(item.id) }.disabled(model.running)
                     }
                     Divider()
                     Button("Remove from queue") { model.remove(item.id) }.disabled(item.state == .running)

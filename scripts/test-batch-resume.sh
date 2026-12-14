@@ -2,6 +2,7 @@
 set -euo pipefail
 
 binary="${1:?Usage: bash scripts/test-batch-resume.sh PATH_TO_SHIFTDROP_BINARY}"
+if [[ "$binary" != /* ]]; then binary="$PWD/$binary"; fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/shiftdrop-resume-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
@@ -51,9 +52,18 @@ import json, sys
 jobs = json.load(open(sys.argv[1]))["jobs"]
 if len(jobs) != 2 or any(j["state"] != "failed" or j["next_action"] != "review_then_retry" for j in jobs):
     raise SystemExit("Expected two reviewable failures")
+if [j["input_name"] for j in jobs] != ["first.srt", "second.srt"]:
+    raise SystemExit("Job names did not identify the chosen file")
 print(jobs[1]["id"])
 PY
 )"
+for missing in "--job" "--job=$second_id" ""; do
+  status=0
+  (cd "$work" && "$binary" --batch-resume "$work/paused" "$missing") 2> "$work/missing.stderr" || status="$?"
+  test "$status" = 2
+  cmp "$work/original.json" "$work/paused/manifest.json"
+  if [[ -n "$missing" ]]; then test ! -e "$work/$missing"; fi
+done
 "$binary" --batch-resume "$work/paused" "$work/new-output" --job "$second_id"
 test ! -e "$work/new-output/first.vtt"
 cmp "$work/expected-second.vtt" "$work/new-output/second.vtt"

@@ -199,8 +199,14 @@ final class AppModel: ObservableObject {
     }
 
     func retry(_ id: UUID) {
-        guard let i = items.firstIndex(where: { $0.id == id }), items[i].state == .failed || items[i].state == .cancelled else { return }
-        do { try queue?.retry(id); items[i].state = .ready; items[i].message = nil } catch { notice = error.localizedDescription }
+        guard !running, let queue, let i = items.firstIndex(where: { $0.id == id }),
+              items[i].state == .failed || items[i].state == .cancelled else { return }
+        do {
+            try queue.retry(id)
+            items[i].state = .ready
+            items[i].message = nil
+            run(only: [id])
+        } catch { notice = error.localizedDescription }
     }
 
     func cancel() { pendingQuickIDs = []; task?.cancel() }

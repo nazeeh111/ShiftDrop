@@ -44,7 +44,14 @@ struct CompactJobsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 ShiftMark(size: 28)
-                VStack(alignment: .leading, spacing: 3) { Text(model.running ? "Working locally" : "Ready for the next drop").font(.system(size: 15, weight: .semibold)); Text(model.backgroundStatus ?? "Drag a Finder file and hold Shift.").font(.system(size: 10)).foregroundColor(.muted).lineLimit(2) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.running ? "Working locally" : model.failedCount > 0 ? "Review your files" : "Ready for the next drop")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(model.backgroundStatus ?? (model.failedCount > 0
+                        ? "Check the message on each file before trying again."
+                        : "Drag a Finder file and hold Shift."))
+                        .font(.system(size: 12)).foregroundColor(.ink).lineLimit(2)
+                }
                 Spacer()
                 if model.running { Button("Cancel", action: model.cancel).controlSize(.small) }
             }

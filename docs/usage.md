@@ -126,6 +126,8 @@ A session path for `--batch-new` must not already exist. Resume is explicit. A c
 
 ### Retry a single file
 
+In **Recent Jobs**, open the file’s actions menu and choose **Retry only this file**. A separate waiting item stays queued. This action is available for eligible failed or interrupted conversions when the queue is idle.
+
 Use the current source build for this flow. The older downloads retain their existing behavior. Close any other owner of the batch first. You can inspect a stopped session without changing its manifest, creating a lock or running conversions.
 
 ```sh
@@ -134,7 +136,7 @@ ShiftDrop --batch-resume /path/to/session /path/to/output --job ID
 ShiftDrop --batch-status /path/to/session
 ```
 
-Replace `ID` with the full UUID from one status row. Use the same destination if the job already has a prepared output. Without `--job`, resume works through the entire batch. A successful selected retry returns 0 for that job even if a different item still needs attention. Check the batch again to see what remains.
+Use `input_name` to identify the source by its filename, then replace `ID` with the full UUID from that status row. Directory components are omitted. For paths beginning with a dash, use an explicit prefix such as `./--job`. A missing destination is an error. Use the same destination if the job already has a prepared output. Without `--job`, resume works through the entire batch. A successful selected retry returns 0 for that job even if a different item still needs attention. Check the batch again to see what remains.
 
 | Status or next action | What to do |
 | --- | --- |
